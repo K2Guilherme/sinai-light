@@ -1,0 +1,16 @@
+.venv/
+.venv*/
+**/.venv*/
+__pycache__/
+**/__pycache__/
+*.pyc
+dados/
+Faturas/
+*.sqlite3
+*.pdf
+*.png
+*.json
+*.log
+.env
+*.env
+importante.txt

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sinai Connect — Light</title>
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/app.js" defer></script>
+</head>
+<body>
+<header><div class="wrap line">
+<div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#f8bd52"/><path d="M20 5 8 20h9l-2 11 13-17h-9z" fill="#12312f"/></svg> Sinai Connect <span>Light</span></div>
+<button id="config" class="quiet">Configurar integrações</button>
+</div></header>
+<main class="wrap">
+<section class="line title">
+<div><h1>Instalações da Light</h1><p id="ultima"></p></div>
+<div class="actions"><button class="primary" id="selecionarLote">Buscar faturas</button><button id="buscarSemAnexo" type="button">Buscar sem anexo</button><button id="nova">Cadastrar UC</button><button id="sync">Sincronizar</button><button id="resetarCiclo" type="button">Resetar ciclo</button><button id="cancelar" hidden>Cancelar</button></div>
+</section>
+<p id="aviso" role="status" hidden></p>
+<div class="metrics">
+<div>Condomínios ativos<strong id="condos">0</strong></div>
+<div>Instalações<strong id="total">0</strong></div>
+<div>UCs sem anexo no mês<strong id="faltam">0</strong></div>
+<div>Despesas para revisar<strong id="pendentes">0</strong></div>
+</div>
+<section class="panel">
+<div class="tools">
+<label class="grow">Buscar<input id="busca" type="search" placeholder="Condomínio, ID ou código"></label>
+<label>Mês de vencimento<input id="mes" type="month" required></label>
+<button id="syncSemAnexo" type="button">Consultar sem anexo (API)</button>
+<button id="filtro" aria-pressed="false">Filtrar sem anexo</button>
+<button id="marcarVisiveis" type="button">Marcar visíveis</button>
+<button id="buscarLote" disabled>Buscar faturas selecionadas</button>
+</div>
+<p id="cobertura"></p>
+<div class="scroll">
+<table id="tabelaInstalacoes"><thead><tr><th class="colunaSelecao" scope="col" aria-label="Selecionar instalação"></th><th>Condomínio</th><th>UC / código</th><th>Última ref. paga</th><th>Referências alvo</th><th>Consulta prevista</th><th>Fatura</th></tr></thead>
+<tbody id="linhas"></tbody></table></div>
+<div id="vazio" hidden><h2 id="motivo"></h2><p id="ajuda"></p><button id="comecar" class="primary">Configurar Superlógica</button></div>
+</section>
+<section class="panel" id="progressoLote" hidden>
+<div class="tools"><h2>Fila de capturas</h2><p id="resumoLote" role="status"></p><button type="button" id="limparFila" hidden>Limpar fila</button></div>
+<div class="scroll"><table><thead><tr><th>Condomínio e UC</th><th>Referência</th><th>Andamento</th><th>Ações</th></tr></thead>
+<tbody id="linhasLote"></tbody></table></div>
+</section>
+<section class="panel" id="revisao" hidden>
+<h2>Conferir despesas do mês</h2>
+<div class="scroll"><table><thead><tr><th>Condomínio</th><th>Despesa</th><th>Vencimento</th><th>Motivo</th></tr></thead><tbody id="erros"></tbody></table></div>
+</section>
+<footer>Sinai Imobiliária · Faturas da Light e cadastro do Superlógica.</footer>
+</main>
+<dialog id="lote">
+<div class="line"><h2>Buscar faturas em lote</h2><button class="fechar" aria-label="Fechar">×</button></div>
+<form id="alvoLote">
+<label>Buscar condomínio ou UC<input id="buscaLote" type="search"></label>
+<div class="actions"><button type="button" id="loteSemAnexo">Marcar somente sem anexo</button></div>
+<div id="listaLote" role="group" aria-label="Instalações para consultar"></div>
+<p id="selecaoLote" role="status"></p>
+<div id="bloqueioLote" hidden>
+<p>Uma consulta individual está aberta no Edge. Conclua ou cancele essa consulta para iniciar o lote.</p>
+<button type="button" id="cancelarIndividualParaLote">Cancelar consulta individual</button>
+</div>
+<label>Referência das faturas selecionadas<input type="month" name="referencia" required></label>
+<div class="actions"><button type="button" data-passo-mes="-1" data-alvo="lote">◀ Mês anterior</button><button type="button" data-passo-mes="1" data-alvo="lote">Mês posterior ▶</button></div>
+<label><input type="checkbox" name="janela_meses" checked> Aceitar também mês anterior e posterior (±1 mês) se a referência exata não estiver em aberto</label>
+<label>Acesso ao portal<select name="entrada">
+<option value="automatico">Escolher automaticamente</option>
+<option value="segunda_via">Segunda via com CPF ou CNPJ e CEP</option>
+<option value="login">Login e Clientes vinculados</option>
+</select></label>
+<label><input type="checkbox" name="headless"> Manter Edge minimizado em segundo plano</label>
+<p>O Sinai consulta uma UC por vez na mesma aba e reaproveita a sessão do Edge. Use Mostrar Edge se a Light pedir login ou CAPTCHA.</p>
+<button class="primary" id="iniciarLote" disabled>Iniciar lote</button>
+</form>
+<p role="alert"></p>
+</dialog>
+<dialog id="captura">
+<div class="line"><h2>Buscar uma fatura da Light</h2><button class="fechar" aria-label="Fechar">×</button></div>
+<form id="alvoFatura">
+<label>Condomínio e UC<select name="instalacao" required></select></label>
+<label>Referência da fatura<input type="month" name="referencia" required></label>
+<div class="actions"><button type="button" data-passo-mes="-1" data-alvo="captura">◀ Mês anterior</button><button type="button" data-passo-mes="1" data-alvo="captura">Mês posterior ▶</button></div>
+<label><input type="checkbox" name="janela_meses" checked> Aceitar também mês anterior e posterior (±1 mês)</label>
+<label>Acesso ao portal<select name="entrada">
+<option value="automatico">Escolher automaticamente</option>
+<option value="segunda_via">Segunda via com CPF ou CNPJ e CEP</option>
+<option value="login">Login e Clientes vinculados</option>
+</select></label>
+<label><input type="checkbox" name="headless"> Manter Edge minimizado em segundo plano</label>
+<p id="dadosFatura" role="status"></p>
+<p>O Sinai confere a UC e a referência na Light. O Edge pode pedir intervenção durante o acesso.</p>
+<button class="primary" id="abrirLight">Abrir Light no Edge</button>
+<button type="button" id="trocarAcesso" hidden>Tentar outro acesso</button>
+<button type="button" id="cancelarFatura" hidden>Cancelar captura</button>
+<label>PDF já baixado<input id="pdfFatura" type="file" accept="application/pdf,.pdf"></label>
+<button type="button" id="importarFatura">Validar e arquivar PDF</button>
+</form>
+<details id="cofreLight">
+<summary>Login da Light para este condomínio</summary>
+<form id="acessoLight" autocomplete="off">
+<p id="statusAcessoLight" role="status"></p>
+<label>Usuário na Light<input type="text" name="usuario" maxlength="254" required autocomplete="off"></label>
+<label>Senha na Light<input type="password" name="senha" maxlength="512" required autocomplete="new-password"></label>
+<div class="actions"><button id="salvarAcessoLight">Salvar no cofre do Windows</button><button type="button" id="removerAcessoLight" hidden>Remover do cofre</button></div>
+</form>
+</details>
+<p id="resultadoFatura" role="status"></p>
+<p role="alert"></p>
+</dialog>
+<dialog id="integracoes">
+<div class="line"><h2>Integrações</h2><button class="fechar" aria-label="Fechar">×</button></div>
+<p>O Windows protege as chaves para o seu usuário neste computador.</p>
+<form id="tokens" autocomplete="off">
+<h3>Superlógica</h3><p id="statusSl"></p>
+<label>App token<input type="password" name="app_token" required autocomplete="new-password"></label>
+<label>Access token<input type="password" name="access_token" required autocomplete="new-password"></label>
+<div class="actions"><button class="primary" id="conectarSl">Testar e salvar</button><button id="removerSl" type="button" hidden>Desconectar</button></div>
+<p>O teste consulta um condomínio e as despesas do dia antes de salvar as chaves.</p>
+</form>
+<form id="lightPadrao" autocomplete="off">
+<h3>Light · Login padrão (Clientes vinculados)</h3><p id="statusLightPadrao"></p>
+<label>Usuário na Light<input type="text" name="usuario" maxlength="254" required autocomplete="off"></label>
+<label>Senha na Light<input type="password" name="senha" maxlength="512" required autocomplete="new-password"></label>
+<div class="actions"><button class="primary" id="salvarLightPadrao">Salvar login padrão</button><button id="removerLightPadrao" type="button" hidden>Remover</button></div>
+<p>Usado automaticamente em todos os condomínios que não tenham login próprio do síndico.</p>
+</form>
+<form id="gemini" autocomplete="off">
+<h3>Gemini · opcional</h3><p id="statusG"></p>
+<label>Chave da API<input type="password" name="chave" required autocomplete="new-password"></label>
+<div class="actions"><button>Salvar chave</button><button id="removerG" type="button">Remover chave</button></div>
+</form><p role="alert"></p>
+</dialog>
+<dialog id="cadastro">
+<div class="line"><h2>Cadastrar instalação</h2><button class="fechar" aria-label="Fechar">×</button></div>
+<form id="manual">
+<label>Condomínio<select id="escolha" name="id_condominio"></select></label>
+<div id="novo">
+<label>Nome do condomínio<input id="nome" name="nome" required maxlength="180"></label>
+<label>CNPJ opcional<input name="cnpj" placeholder="00.000.000/0000-00"></label>
+</div>
+<label>UC ou código da Light<input name="codigo" required maxlength="40" placeholder="Preserve os zeros à esquerda"></label>
+<button class="primary">Salvar instalação</button>
+</form><p role="alert"></p>
+</dialog>
+<dialog id="periodo">
+<div class="line"><h2>Sincronizar Superlógica</h2><button class="fechar" aria-label="Fechar">×</button></div>
+<p>Importar condomínios ativos e despesas por vencimento. Inclua meses anteriores para identificar a última referência paga.</p>
+<form id="intervalo">
+<label>De<input type="month" name="inicio" required></label>
+<label>Até<input type="month" name="fim" required></label>
+<button class="primary">Iniciar sincronização</button>
+</form><p role="alert"></p>
+</dialog>
+</body></html>

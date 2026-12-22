@@ -1,0 +1,3 @@
+id_condominio;uc;documento;cep;ultima_ref_paga;referencia_alvo;regra;ja_anexada
+TESTE001;123456789;00000000000000;00000000;11/2026;12/2026;normal;nao
+TESTE002;987654321;;;11/2026;12/2026;sindico;nao
