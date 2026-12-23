@@ -232,6 +232,40 @@ class Leitura(unittest.TestCase):
         for texto in ("Light 12345678901", "Light CPF 123.456.789-01", "Light NF 1234567890"):
             self.assertFalse(identificar({"st_observacao_cond":texto},True)[2])
 
+    def test_ignora_outra_concessionaria_com_anexo_light(self):
+        obj = {
+            "id_despesa_des": 81308,
+            "st_nome_con": "AGUAS DO RIO  4 SPE S.A.",
+            "st_descricao_cont": "Agua-Esgoto",
+            "dt_vencimento_pdes": "01/01/2027",
+            "apropriacao": [{"st_complemento_apro": "Mat.: 400393358-2/ CPF: 046.715.117-20"}],
+            "arquivos": [{"st_nome_arq": "LIGHT ANTONIO"}],
+        }
+        self.assertIsNone(despesa(obj, "138"))
+
+    def test_ignora_falso_energia_mas_preserva_energia_eletrica(self):
+        for conta_desc in ("Obras", "Eletricista"):
+            obj = {
+                "id_despesa_des": 80139,
+                "st_nome_con": "Elite Energia Ltda",
+                "st_descricao_cont": conta_desc,
+                "dt_vencimento_pdes": "12/08/2026",
+                "apropriacao": [{"st_complemento_apro": "sinal"}],
+                "arquivos": [{"st_nome_arq": "OP-2026-003718-COMPLETO"}],
+            }
+            self.assertIsNone(despesa(obj, "49"))
+        reembolso = {
+            "id_despesa_des": 79797,
+            "st_nome_con": "Kátia Duarte Pinheiro",
+            "st_descricao_cont": "Energia Elétrica",
+            "dt_vencimento_pdes": "11/10/2026",
+            "apropriacao": [{"st_complemento_apro": "reembolso da fatura"}],
+            "arquivos": [{"st_nome_arq": "Comprovante"}],
+        }
+        d = despesa(reembolso, "7")
+        self.assertIsNotNone(d)
+        self.assertEqual(d["motivo"], "Energia sem fornecedor Light confirmado")
+
 
 class Local(unittest.TestCase):
     def setUp(self):
@@ -618,3 +652,61 @@ class Local(unittest.TestCase):
                 sleep(0.05)
             self.assertEqual(itens[0]["estado"], "salva")
             self.assertIn("consulta pulada", itens[0]["mensagem"])
+            # Também pula ao buscar 01/2027 com janela_meses=True pois o vencimento do PDF local é 05/01/2027.
+            r2 = self.cli.post("/api/lote", json={"instalacoes": [uc["id"]], "referencia": "2027-01", "janela_meses": True})
+            self.assertEqual(r2.status_code, 202)
+            for _ in range(40):
+                itens2 = self.cli.get("/api/lote").json()
+                if itens2 and itens2[0]["estado"] == "salva":
+                    break
+                sleep(0.05)
+            self.assertEqual(itens2[0]["estado"], "salva")
+            self.assertIn("consulta pulada", itens2[0]["mensagem"])
+
+    def test_meses_anexados_nao_bloqueia_mes_com_despesa_sem_anexo(self):
+        d_dez = despesa(conta(1, dt_vencimento_pdes="12/15/2026", dt_competencia_des="12/01/2026",
+                              apropriacao=[{"st_complemento_apro": "UC: 113126205979"}], arquivos=[{"id_arquivo_arq": 1}]), "160")
+        d_jan_anex = despesa(conta(2, dt_vencimento_pdes="01/04/2027",
+                                   apropriacao=[{"st_complemento_apro": "UC: 113126205979"}], arquivos=[{"id_arquivo_arq": 2}]), "160")
+        d_jan_sem = despesa(conta(3, dt_vencimento_pdes="01/24/2027",
+                                  apropriacao=[{"st_complemento_apro": "UC: 113126205979"}], arquivos=[]), "160")
+        self.banco.importar({"160": ("Solar do Carmo", "", {})}, [d_dez, d_jan_anex, d_jan_sem], "2026-12", "2027-01")
+        iid = self.painel("2027-01")["instalacoes"][0]["id"]
+        meses = self.banco.meses_anexados_superlogica(iid)
+        self.assertIn("2026-12", meses)
+        self.assertNotIn("2027-01", meses)
+
+    def test_painel_limpa_captura_quando_arquivo_nao_existe(self):
+        self.banco.importar({"1": ("Edificio Teste", "", {"123456": "123456"})}, [], "2026-12", "2026-12")
+        iid = self.painel("2026-12")["instalacoes"][0]["id"]
+        inexistente = Path(self.tmp.name) / "nao_existe.pdf"
+        self.banco.registrar_fatura(iid, "2026-12", "2027-01-05", inexistente, "a" * 64)
+        item = self.painel("2026-12")["instalacoes"][0]
+        self.assertIsNone(item["captura"])
+        self.assertIsNone(item["ref_capturada"])
+        self.assertNotIn("arquivo_captura", item)
+        inexistente.write_bytes(b"%PDF-1.4 ok")
+        item_ok = self.painel("2026-12")["instalacoes"][0]
+        self.assertEqual(item_ok["captura"], "baixada")
+        self.assertEqual(item_ok["ref_capturada"], "2026-12")
+
+    def test_lote_avisa_outras_faturas_em_aberto_na_light(self):
+        iid = self.cli.post("/api/instalacoes", json={"nome": "Cond Aviso", "codigo": "123456"}).json()["id"]
+
+        def portal(perfil, *args, outras_abertas_out=None, **kwargs):
+            if outras_abertas_out is not None:
+                outras_abertas_out.append("12/2026 (venc. 31/12/2026, R$ 416,82)")
+            return "Fatura.pdf"
+
+        with patch("sinai.app.receber_pdf", side_effect=portal), patch("sinai.app.abrir_edge", return_value=nullcontext(object())):
+            r = self.cli.post("/api/lote", json={"instalacoes": [iid], "referencia": "2027-01"})
+            self.assertEqual(r.status_code, 202, r.text)
+            for _ in range(100):
+                itens = self.cli.get("/api/lote").json()
+                if itens and itens[0]["estado"] == "salva":
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("Lote não concluiu.")
+        self.assertIn("Atenção: também há 1 outra fatura em aberto na Light", itens[0]["mensagem"])
+        self.assertIn("R$ 416,82", itens[0]["mensagem"])

@@ -82,8 +82,11 @@ def pasta_condominio(instalacao):
     return nome, pasta
 
 
-def pdf_local_na_pasta(instalacao, referencia):
-    """Confere a pasta física do condomínio por um PDF Light válido da UC e referência alvo."""
+def pdf_local_na_pasta(instalacao, referencia, aceitar_vencimento=False):
+    """Confere a pasta física do condomínio por um PDF Light válido da UC e referência alvo.
+    Quando aceitar_vencimento=True, também considera um PDF da mesma UC cujo mês de vencimento
+    coincide com a referência (ex.: REF 12/2026 com VENC 11/01/2027 ao consultar 01/2027).
+    """
     if not instalacao or not instalacao.get("pasta") or not instalacao.get("codigo") or not referencia:
         return None
     try:
@@ -120,8 +123,9 @@ def pdf_local_na_pasta(instalacao, referencia):
             if len(_CACHE_PDF_PASTA) > 4096:
                 _CACHE_PDF_PASTA.clear()
             _CACHE_PDF_PASTA[chave_cache] = lido
-        if lido and lido[0] == codigo_alvo and lido[1] == referencia:
-            return arq, lido[1], lido[2], lido[3]
+        if lido and lido[0] == codigo_alvo:
+            if lido[1] == referencia or (aceitar_vencimento and lido[2].isoformat()[:7] == referencia):
+                return arq, lido[1], lido[2], lido[3]
     return None
 
 
@@ -148,6 +152,21 @@ def gravar_original(pasta, base, extensao, conteudo):
     return destino
 
 
+def _reaproveitar_pdf_equivalente(pasta, base, uc, competencia, vencimento):
+    """Se já existe na pasta um PDF Light válido da mesma UC/referência/vencimento, reaproveita sem criar (2).pdf."""
+    candidato = pasta / f"{base}.pdf"
+    if not candidato.is_file() or candidato.is_symlink():
+        return None
+    try:
+        dados = candidato.read_bytes()
+        u, c, v = ler_pdf(dados)
+        if u == uc and c == competencia and v == vencimento:
+            return candidato, sha256(dados).hexdigest()
+    except (Falha, OSError):
+        return None
+    return None
+
+
 def arquivar(banco, instalacao, referencia, conteudo):
     uc, competencia, vencimento = ler_pdf(conteudo)
     if uc != instalacao["codigo"]:
@@ -156,11 +175,37 @@ def arquivar(banco, instalacao, referencia, conteudo):
         raise Falha(f"O PDF é de {competencia[5:7]}/{competencia[:4]}. Confira a referência selecionada.")
 
     nome, pasta = pasta_condominio(instalacao)
-    chave = sha256(conteudo).hexdigest()
     base = f"{nome} - REF {competencia[5:7]}-{competencia[:4]} - VENC {vencimento:%d-%m-%Y} - {uc}"
-    destino = gravar_original(pasta, base, "pdf", conteudo)
+    reaproveitado = _reaproveitar_pdf_equivalente(pasta, base, uc, competencia, vencimento)
+    if reaproveitado is not None:
+        destino, chave = reaproveitado
+    else:
+        chave = sha256(conteudo).hexdigest()
+        destino = gravar_original(pasta, base, "pdf", conteudo)
     banco.registrar_fatura(instalacao["id"], competencia, vencimento.isoformat(), destino, chave)
     return destino.name
+
+
+def arquivar_outra_uc(banco, instalacao_origem, conteudo):
+    """Arquiva na pasta do condomínio um PDF Light válido pertencente a outra UC do mesmo condomínio."""
+    uc, competencia, vencimento = ler_pdf(conteudo)
+    nome, pasta = pasta_condominio(instalacao_origem)
+    base = f"{nome} - REF {competencia[5:7]}-{competencia[:4]} - VENC {vencimento:%d-%m-%Y} - UC {uc}"
+    reaproveitado = _reaproveitar_pdf_equivalente(pasta, base, uc, competencia, vencimento)
+    if reaproveitado is not None:
+        destino, chave = reaproveitado
+    else:
+        chave = sha256(conteudo).hexdigest()
+        destino = gravar_original(pasta, base, "pdf", conteudo)
+    # Se essa UC irmã já estiver cadastrada neste condomínio, registra também no histórico/painel.
+    with banco.conexao() as db:
+        irma = db.execute(
+            "SELECT id FROM instalacoes WHERE id_condominio=? AND codigo=?",
+            (instalacao_origem["id_condominio"], uc),
+        ).fetchone()
+    if irma:
+        banco.registrar_fatura(irma["id"], competencia, vencimento.isoformat(), destino, chave)
+    return destino.name, uc, competencia
 
 
 def arquivar_em_dia(banco, instalacao, referencia, uc_portal):

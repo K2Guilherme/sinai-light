@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 
 from .banco import Banco
-from .faturas import MAX_PDF, arquivar, arquivar_em_dia, pdf_local_na_pasta, resetar_pasta_para_mes
+from .faturas import MAX_PDF, arquivar, arquivar_em_dia, arquivar_outra_uc, pdf_local_na_pasta, resetar_pasta_para_mes
 from .portal import EmDia, abrir_edge, receber_pdf
 from .superlogica import cadastro_condominio, cliente, coletar, dados_cadastrais, Falha, testar_acesso
 
@@ -338,7 +338,7 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
         try:
             if cancelar.is_set():
                 raise Falha("Captura cancelada.")
-            existente = pdf_local_na_pasta(instalacao, p.referencia)
+            existente = pdf_local_na_pasta(instalacao, p.referencia, aceitar_vencimento=p.janela_meses)
             if existente is not None:
                 arq_local, comp_local, venc_local, sha_local = existente
                 banco.registrar_fatura(iid, comp_local, venc_local.isoformat(), arq_local, sha_local)
@@ -363,6 +363,7 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
             if cancelar.is_set():
                 raise Falha("Captura cancelada.")
             vencidas_encontradas = []
+            outras_abertas_encontradas = []
 
             def salvar_pdf_capturado(pdf, ref_alvo=None, vencidas=()):
                 vencidas_encontradas.extend(vencidas or ())
@@ -378,11 +379,21 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
                 sessao_compartilhada=sessao, nome_cliente=instalacao["nome"],
                 headless=p.headless, diagnostico=diag, ia_chave=banco.ler_gemini(),
                 janela_meses=p.janela_meses,
+                ao_descartar_outra_uc=lambda pdf: arquivar_outra_uc(banco, instalacao, pdf)[0],
+                meses_ja_vinculados=banco.meses_anexados_superlogica(iid),
+                outras_abertas_out=outras_abertas_encontradas,
             )
             aviso_v = ""
             if vencidas_encontradas:
                 lista_v = ", ".join(f"{r[5:7]}/{r[:4]}" for r in dict.fromkeys(vencidas_encontradas))
-                aviso_v = f" · Atenção: vencida(s) em aberto ({lista_v})"
+                aviso_v += f" · Atenção: vencida(s) em aberto ({lista_v})"
+            if outras_abertas_encontradas:
+                unicas_o = list(dict.fromkeys(outras_abertas_encontradas))
+                lista_o = "; ".join(unicas_o[:4])
+                if len(unicas_o) > 4:
+                    lista_o += "…"
+                rot_o = "1 outra fatura" if len(unicas_o) == 1 else f"{len(unicas_o)} outras faturas"
+                aviso_v += f" · Atenção: também há {rot_o} em aberto na Light ({lista_o})"
             estado, msg = "salva", f"Fatura salva em {nome}{aviso_v}"
             diag("concluida", estado=estado)
         except EmDia as situacao:
@@ -515,7 +526,7 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
             for item in itens:
                 if item["cancelar"].is_set():
                     continue
-                existente = pdf_local_na_pasta(item["instalacao"], p.referencia)
+                existente = pdf_local_na_pasta(item["instalacao"], p.referencia, aceitar_vencimento=p.janela_meses)
                 if existente is not None:
                     arq_local, comp_local, venc_local, sha_local = existente
                     iid = item["instalacao"]["id"]

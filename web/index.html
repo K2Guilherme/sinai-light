@@ -30,6 +30,7 @@
 <label>Mês de vencimento<input id="mes" type="month" required></label>
 <button id="syncSemAnexo" type="button">Consultar sem anexo (API)</button>
 <button id="filtro" aria-pressed="false">Filtrar sem anexo</button>
+<button id="selecionarTodasSemAnexo" type="button">Selecionar todas sem anexo</button>
 <button id="marcarVisiveis" type="button">Marcar visíveis</button>
 <button id="buscarLote" disabled>Buscar faturas selecionadas</button>
 </div>
@@ -54,7 +55,7 @@
 <div class="line"><h2>Buscar faturas em lote</h2><button class="fechar" aria-label="Fechar">×</button></div>
 <form id="alvoLote">
 <label>Buscar condomínio ou UC<input id="buscaLote" type="search"></label>
-<div class="actions"><button type="button" id="loteSemAnexo">Marcar somente sem anexo</button></div>
+<div class="actions"><button type="button" id="loteSemAnexo">Selecionar todas sem anexo</button></div>
 <div id="listaLote" role="group" aria-label="Instalações para consultar"></div>
 <p id="selecaoLote" role="status"></p>
 <div id="bloqueioLote" hidden>
@@ -63,7 +64,7 @@
 </div>
 <label>Referência das faturas selecionadas<input type="month" name="referencia" required></label>
 <div class="actions"><button type="button" data-passo-mes="-1" data-alvo="lote">◀ Mês anterior</button><button type="button" data-passo-mes="1" data-alvo="lote">Mês posterior ▶</button></div>
-<label><input type="checkbox" name="janela_meses" checked> Aceitar também mês anterior e posterior (±1 mês) se a referência exata não estiver em aberto</label>
+<label><input type="checkbox" name="janela_meses" checked> Aceitar referência vizinha (±1 mês) somente quando o vencimento for no mês selecionado</label>
 <label>Acesso ao portal<select name="entrada">
 <option value="automatico">Escolher automaticamente</option>
 <option value="segunda_via">Segunda via com CPF ou CNPJ e CEP</option>
@@ -81,7 +82,7 @@
 <label>Condomínio e UC<select name="instalacao" required></select></label>
 <label>Referência da fatura<input type="month" name="referencia" required></label>
 <div class="actions"><button type="button" data-passo-mes="-1" data-alvo="captura">◀ Mês anterior</button><button type="button" data-passo-mes="1" data-alvo="captura">Mês posterior ▶</button></div>
-<label><input type="checkbox" name="janela_meses" checked> Aceitar também mês anterior e posterior (±1 mês)</label>
+<label><input type="checkbox" name="janela_meses" checked> Aceitar referência vizinha (±1 mês) quando o vencimento for no mês selecionado</label>
 <label>Acesso ao portal<select name="entrada">
 <option value="automatico">Escolher automaticamente</option>
 <option value="segunda_via">Segunda via com CPF ou CNPJ e CEP</option>

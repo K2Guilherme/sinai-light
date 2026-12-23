@@ -196,6 +196,26 @@ class Banco:
             """, (codigo,)).fetchall()
         return len(pares) == 1 and pares[0]["id"] == iid
 
+    def meses_anexados_superlogica(self, iid):
+        """Retorna meses (AAAA-MM) onde todas as despesas Light desta UC estão anexadas ou pagas."""
+        with self.conexao() as db:
+            inst = db.execute("SELECT id_condominio, codigo FROM instalacoes WHERE id=?", (iid,)).fetchone()
+            if not inst:
+                return set()
+            linhas = db.execute("""
+                SELECT competencia, vencimento, anexo, paga FROM despesas
+                WHERE id_condominio=? AND codigo=?
+            """, (inst["id_condominio"], inst["codigo"])).fetchall()
+        anexados = set()
+        pendentes = set()
+        for r in linhas:
+            alvo = anexados if (r["anexo"] == 1 or r["paga"] == 1) else pendentes
+            if r["competencia"]:
+                alvo.add(r["competencia"][:7])
+            if r["vencimento"] and len(r["vencimento"]) >= 7:
+                alvo.add(r["vencimento"][:7])
+        return anexados - pendentes
+
     @staticmethod
     def inserir(db, cid, original, origem):
         uc = codigo(original)
@@ -273,6 +293,7 @@ class Banco:
             condos = [dict(r) for r in db.execute("SELECT * FROM condominios WHERE ativo=1 ORDER BY nome,id_condominio")]
             instalacoes = [dict(r) for r in db.execute("""
                 SELECT i.*, c.nome, c.cnpj, u.estado AS captura, u.competencia AS ref_capturada,
+                       u.arquivo AS arquivo_captura,
                        COALESCE(a.pedir_sindico, 0) AS pedir_sindico,
                        COALESCE(a.observacao, '') AS observacao_sindico,
                        count(*) OVER(PARTITION BY codigo) AS usos
@@ -300,6 +321,10 @@ class Banco:
             if d["codigo"]:
                 por_uc.setdefault((d["id_condominio"], d["codigo"]), []).append(d)
         for item in instalacoes:
+            arq_cap = item.pop("arquivo_captura", None)
+            if item.get("captura") in ("baixada", "em_dia") and (not arq_cap or not Path(arq_cap).is_file()):
+                item["captura"] = None
+                item["ref_capturada"] = None
             itens = por_uc.get((item["id_condominio"], item["codigo"]), [])
             competencia = max((d["competencia"] for d in itens if d["paga"] and d["competencia"]), default=None)
             item["referencias"] = alvos(competencia, date.today())

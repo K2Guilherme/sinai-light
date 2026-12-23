@@ -60,6 +60,7 @@ class ResultadoFaturas:
     referencias: tuple
     vencidas: tuple = ()
     detalhes: tuple = ()
+    vencimentos: tuple = ()
 
 
 def janela_referencias(referencia, incluir_vizinhos=False):
@@ -81,9 +82,10 @@ def uc_corresponde(cadastro, portal, aceitar_padding=False):
 
 
 def normalizar_nome_condominio(texto):
-    # Remove observações entre parênteses como "(Av. Brás de Pina 1421)" ou "(IRAJÁ)".
+    # Remove observações entre parênteses (ex.: "(Av. Brás de Pina 1421)") e número final após vírgula (ex.: ", 10").
     sem_parenteses = re.sub(r"\([^)]*\)", " ", str(texto or ""))
-    tokens = re.findall(r"[a-z0-9]+", normalizar(sem_parenteses))
+    sem_numero_final = re.sub(r",\s*\d+[a-z]?\s*$", " ", sem_parenteses, flags=re.I)
+    tokens = re.findall(r"[a-z0-9]+", normalizar(sem_numero_final))
     nucleo = [t for t in tokens if t not in PREFIXOS_CONDOMINIO]
     return " ".join(nucleo) if nucleo else " ".join(tokens)
 
@@ -143,6 +145,7 @@ def interpretar_faturas(bruto):
     referencias = []
     vencidas = []
     detalhes = []
+    vencimentos = []
     for texto in bruto["cartoes"]:
         refs = REF_CARTAO.findall(texto)
         if len(refs) != 1 or refs[0][0].upper() not in MESES:
@@ -155,6 +158,8 @@ def interpretar_faturas(bruto):
             vencidas.append(comp)
         mv = VENC_CARTAO.search(texto)
         mr = VALOR_CARTAO.search(texto)
+        venc_mes = f"{mv[1][6:10]}-{mv[1][3:5]}" if mv else ""
+        vencimentos.append(venc_mes)
         partes = [formatar_ref_br(comp)]
         if mv:
             partes.append(f"Venc. {mv[1]}")
@@ -163,7 +168,7 @@ def interpretar_faturas(bruto):
         if eh_vencida:
             partes.append("Vencida")
         detalhes.append(" · ".join(partes))
-    return ResultadoFaturas(uc, abertas, False, tuple(referencias), tuple(vencidas), tuple(detalhes))
+    return ResultadoFaturas(uc, abertas, False, tuple(referencias), tuple(vencidas), tuple(detalhes), tuple(vencimentos))
 
 
 def inspecionar_resultado(pagina):
@@ -563,6 +568,12 @@ def selecionar_uc_na_central(pagina, codigo, aceitar_padding, interrompido):
     antes_bruto = None
     with suppress(Error):
         antes_bruto = inspecionar_resultado(pagina)
+    antes_era_em_dia = bool(
+        antes_bruto
+        and antes_bruto.get("emDia")
+        and not antes_bruto.get("cartoes")
+        and re.fullmatch(r"\s*Em Aberto\s*\(\s*0\s*\)\s*", antes_bruto.get("status") or "", re.I)
+    )
 
     def _estado_igual(a, b):
         if not a or not b:
@@ -687,6 +698,10 @@ def selecionar_uc_na_central(pagina, codigo, aceitar_padding, interrompido):
                 if res and uc_corresponde(codigo, res.uc, aceitar_padding):
                     if not res.em_dia:
                         return "selecionada"
+                    if antes_era_em_dia:
+                        # A tela inicial limpa (antes de qualquer filtro) já mostrava Em Aberto (0) / Em dia
+                        # para todas as UCs deste CPF/CNPJ; o dropdown apenas confirmou que a UC alvo existe aqui.
+                        return "em_dia_confirmado"
                     if atualizou:
                         # Confirma estabilidade antes de aceitar "Em dia" após troca de UC.
                         pagina.wait_for_timeout(1200)
@@ -1051,7 +1066,9 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                 trocar=None, rota=None, credenciais=None, mostrar=None,
                 codigo=None, referencia=None, aceitar_padding=False,
                 sessao_compartilhada=None, nome_cliente="", headless=False,
-                diagnostico=None, ia_chave=None, janela_meses=False):
+                diagnostico=None, ia_chave=None, janela_meses=False,
+                ao_descartar_outra_uc=None, meses_ja_vinculados=None,
+                outras_abertas_out=None):
     from playwright.sync_api import Error
 
     dados = dados or {}
@@ -1161,6 +1178,7 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
         tentativa_troca_uc = False
         usou_filtro_uc = False
         indices_testados = set()
+        outras_ucs_salvas = []
         verificando_pdf = False
         alvos_ref_atual = janela_referencias(referencia, janela_meses) if referencia else ()
         empresa_inicial_escolhida = False
@@ -1168,6 +1186,7 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
         prazo_download = None
         ref_baixada = referencia
         vencidas_aviso = ()
+        outras_abertas_aviso = ()
         resultado_anterior = None
         observado_em = 0
         uc_vazia_desde = None
@@ -1187,10 +1206,23 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                     return None
                 if uc_pdf == codigo and (not alvos_ref_atual or comp_pdf in alvos_ref_atual):
                     log("pdf_conferido_ok", destino=destino, uc_pdf=uc_pdf, comp_pdf=comp_pdf)
+                    if outras_abertas_out is not None and outras_abertas_aviso:
+                        outras_abertas_out.extend(outras_abertas_aviso)
                     return receber(conteudo, comp_pdf, vencidas_aviso)
-                log("pdf_descartado_outra_uc", destino=destino, uc_pdf=uc_pdf, comp_pdf=comp_pdf)
-                informar(f"PDF conferido pertence à UC {uc_pdf} ({formatar_ref_br(comp_pdf)}). Descartando e checando próxima fatura…")
+                salvo_outro = None
+                if ao_descartar_outra_uc and (not alvos_ref_atual or comp_pdf in alvos_ref_atual):
+                    with suppress(Falha, OSError):
+                        salvo_outro = ao_descartar_outra_uc(conteudo)
+                if salvo_outro:
+                    outras_ucs_salvas.append((uc_pdf, comp_pdf, salvo_outro))
+                    log("pdf_outra_uc_salvo", destino=destino, uc_pdf=uc_pdf, comp_pdf=comp_pdf, arquivo=salvo_outro)
+                    informar(f"PDF da UC {uc_pdf} ({formatar_ref_br(comp_pdf)}) salvo na pasta do condomínio. Checando próxima fatura…")
+                else:
+                    log("pdf_descartado_outra_uc", destino=destino, uc_pdf=uc_pdf, comp_pdf=comp_pdf)
+                    informar(f"PDF conferido pertence à UC {uc_pdf} ({formatar_ref_br(comp_pdf)}). Descartando e checando próxima fatura…")
                 return None
+            if outras_abertas_out is not None and outras_abertas_aviso:
+                outras_abertas_out.extend(outras_abertas_aviso)
             return receber(conteudo, ref_baixada, vencidas_aviso)
 
         while not interrompido():
@@ -1354,10 +1386,12 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                                 tentativa_troca_uc = True
                                 informar("Selecionando a UC na Central da Light…")
                                 troca_uc = selecionar_uc_na_central(pagina, codigo, aceitar_padding, interrompido)
-                                if troca_uc in ("selecionada", "ja_ativa"):
+                                if troca_uc in ("selecionada", "ja_ativa", "em_dia_confirmado"):
                                     if troca_uc == "selecionada":
                                         usou_filtro_uc = True
                                         log("uc_trocada_na_central")
+                                    elif troca_uc == "em_dia_confirmado":
+                                        log("uc_confirmada_em_dia_sem_faturas")
                                     resultado_anterior = None
                                     uc_vazia_desde = None
                                     continue
@@ -1391,13 +1425,30 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                 if resultado and agora - observado_em >= 1 and not interrompido():
                     alvos_ref = janela_referencias(referencia, janela_meses)
                     alvos_ref_atual = alvos_ref
+                    vinculados = set(meses_ja_vinculados or ())
                     # Prioriza sempre baixar e validar o PDF quando há fatura(s) em aberto na referência
                     # alvo — evita pesquisar a UC no campo da Light (que gera falso positivo "Em dia").
+                    # Quando janela_meses=True, uma referência vizinha (ex.: Ref 12/2026 ao buscar 01/2027)
+                    # só é aceita se o vencimento dela cair no mês solicitado (ex.: Venc 05/01/2027) e ainda
+                    # não estiver vinculada/anexada no Superlógica.
+                    def _cartao_elegivel(idx, ref):
+                        if ref not in alvos_ref or idx in indices_testados:
+                            return False
+                        if ref == referencia:
+                            return True
+                        venc_mes = resultado.vencimentos[idx] if idx < len(resultado.vencimentos) else ""
+                        if venc_mes and venc_mes != referencia:
+                            return False
+                        mes_chave = venc_mes or ref
+                        if mes_chave in vinculados or (not venc_mes and ref in vinculados):
+                            return False
+                        return True
+
                     candidatos_idx = sorted(
                         [
                             (idx, ref)
                             for idx, ref in enumerate(resultado.referencias)
-                            if ref in alvos_ref and idx not in indices_testados
+                            if _cartao_elegivel(idx, ref)
                         ],
                         key=lambda par: alvos_ref.index(par[1]),
                     )
@@ -1409,10 +1460,12 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                         tentativa_troca_uc = True
                         informar("Selecionando a UC correta na Central da Light…")
                         troca_uc = selecionar_uc_na_central(pagina, codigo, aceitar_padding, interrompido)
-                        if troca_uc in ("selecionada", "ja_ativa"):
+                        if troca_uc in ("selecionada", "ja_ativa", "em_dia_confirmado"):
                             if troca_uc == "selecionada":
                                 usou_filtro_uc = True
                                 log("uc_trocada_na_central")
+                            elif troca_uc == "em_dia_confirmado":
+                                log("uc_confirmada_em_dia_sem_faturas")
                             resultado_anterior = None
                             continue
                         if troca_uc == "ausente":
@@ -1435,9 +1488,19 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                         if not candidatos_idx:
                             if indices_testados:
                                 log("pdfs_conferidos_sem_uc_alvo", testados=len(indices_testados))
+                                if outras_ucs_salvas:
+                                    resumo = ", ".join(
+                                        f"UC {u} ({formatar_ref_br(c)})" for u, c, _ in outras_ucs_salvas
+                                    )
+                                    raise Falha(
+                                        f"Sem fatura em aberto para esta UC. Salva(s) na pasta outra(s) UC(s) deste condomínio: {resumo}."
+                                    )
                                 raise Falha("As faturas em aberto exibidas na Light pertencem a outra UC deste condomínio (conferido via PDF).")
                             abertas_txt = "; ".join(resultado.detalhes) if resultado.detalhes else ", ".join(formatar_ref_br(r) for r in resultado.referencias)
-                            alvo_txt = " / ".join(formatar_ref_br(r) for r in alvos_ref)
+                            alvo_txt = (
+                                f"{formatar_ref_br(referencia)} (ou com vencimento em {formatar_ref_br(referencia)})"
+                                if janela_meses else formatar_ref_br(referencia)
+                            )
                             raise Falha(f"Fatura de {alvo_txt} não está em aberto. Em aberto na Light: {abertas_txt}.")
                         idx_alvo, ref_escolhida = candidatos_idx[0]
                         botoes = pagina.locator(RESULTADO).locator(BAIXAR)
@@ -1448,6 +1511,15 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                                 pdfs_http.clear()
                                 aguardando_pdf[0] = True
                                 ref_baixada = ref_escolhida
+                                outras_abertas_aviso = tuple(
+                                    (
+                                        resultado.detalhes[i]
+                                        if i < len(resultado.detalhes)
+                                        else formatar_ref_br(r)
+                                    )
+                                    for i, r in enumerate(resultado.referencias)
+                                    if i != idx_alvo
+                                )
                                 indices_testados.add(idx_alvo)
                                 verificando_pdf = (
                                     not confere

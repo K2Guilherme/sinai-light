@@ -334,11 +334,18 @@ function selecionarSemAnexo() {
   for (const i of sem) selecao.add(i.id);
   desenhar();
   atualizarSelecao();
-  if (ignoradosSindico) {
-    aviso(`${sem.length} UC(s) sem anexo selecionada(s). ${ignoradosSindico} marcada(s) como "Pedir ao síndico" foram ignoradas.`);
-  }
+  const periodoTxt = ref(el("mes").value);
+  aviso(ignoradosSindico
+    ? `${sem.length} UC(s) sem anexo selecionada(s) em ${periodoTxt}. ${ignoradosSindico} marcada(s) como "Pedir ao síndico" foram ignoradas.`
+    : `${sem.length} UC(s) sem anexo selecionada(s) em ${periodoTxt}.`);
   return sem.length;
 }
+el("selecionarTodasSemAnexo").onclick = acao(()=>{
+  selecionarSemAnexo();
+  filtro = true;
+  el("filtro").setAttribute("aria-pressed", "true");
+  desenhar();
+});
 el("syncSemAnexo").onclick = acao(async()=>{
   if (!dados?.superlogica) return abrir("integracoes");
   const m = el("mes").value;

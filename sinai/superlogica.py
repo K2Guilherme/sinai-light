@@ -56,16 +56,19 @@ def data_api(valor):
     return None
 
 
-def campos(obj):
+def campos(obj, ignorar=()):
     if isinstance(obj, dict):
         for chave, valor in obj.items():
+            chave_norm = normalizar(chave)
+            if ignorar and chave_norm in ignorar:
+                continue
             if isinstance(valor, (list, dict)):
-                yield from campos(valor)
+                yield from campos(valor, ignorar)
             elif valor is not None:
-                yield normalizar(chave), str(valor).strip()
+                yield chave_norm, str(valor).strip()
     elif isinstance(obj, list):
         for item in obj:
-            yield from campos(item)
+            yield from campos(item, ignorar)
 
 
 ROTULO = r"(?:\bu\.?\s*c\b|\bunidad[e]?\s+consumidora\b|\binstalacao\b|\bcod(?:igo)?\.?\s*(?:do\s+)?cliente\b)"
@@ -73,6 +76,24 @@ NUMERO = r"([0-9](?:[.\-]?[0-9]){4,14})(?![0-9]|[.\-/][0-9])"
 PADRAO = re.compile(ROTULO + r"\s*(?:light\s*)?(?:n[.o]*\s*)?[:=#\-]*\s*" + NUMERO)
 PADRAO_UC_EXPLICITO = re.compile(r"(?:\bu\.?\s*c\.?\b|\bunidad[e]?\s+consumidora\b)\s*(?:light\s*)?(?:n[.o]*\s*)?[:=#\-]*\s*" + NUMERO)
 LIGHT = re.compile(r"\blight\b|60\.?444\.?437/?0001-?46\b")
+CHAVES_IGNORAR_IDENTIFICACAO = frozenset({"arquivos", "anexos", "comprovantes"})
+RE_CHAVE_ANEXO_META = re.compile(r"(?:_arq\d*|_darq|_eti\d*)$|^(?:st_nome_arq|st_nomeabreviadoetiqueta)")
+CHAVES_FORNECEDOR = frozenset({
+    "st_nome_con", "st_nomerecebedor_fav", "st_nome_fav", "st_fantasia_fav",
+    "st_razaosocial_con", "fornecedor", "favorecido",
+})
+CHAVES_CONTA = frozenset({"st_descricao_cont", "conta"})
+OUTRA_CONCESSIONARIA = re.compile(
+    r"\b(?:aguas\s+do\s+rio|cedae|prolagos|igua\s+saneamento|naturgy|ceg\b|comgas|sabesp|copasa)\b"
+)
+ENERGIA_FORTE = re.compile(
+    r"\b(?:energia\s+eletrica|conta\s+de\s+luz|fatura\s+de\s+energia|consumo\s+de\s+energia)\b"
+)
+FALSO_ENERGIA = re.compile(
+    r"\b(?:obras?|eletricista|manutencao|reforma|material\s+eletrico|gerador|"
+    r"fotovoltaic\w*|energia\s+solar|nobreak|bomba[s]?\s+d[' ]?agua|elevador|"
+    r"portao|interfone|cftv|agua[\s\-]+esgoto|esgoto)\b"
+)
 CNPJ_LIGHT = "60444437000146"
 CNPJS_IGNORAR = frozenset({CNPJ_LIGHT, "29970738000163"})
 PADRAO_CNPJ_DESC = re.compile(r"\bcnpj\s*[:=#\-.\s]*(\d{2}\.?\d{3}\.?\d{3}\s*/\s*\d{4}-?\d{2}|\d{14})(?!\d)", re.I)
@@ -115,11 +136,28 @@ def extrair_acesso_despesa(obj):
 
 
 def identificar(obj, cadastro=False):
-    dados = list(campos(obj))
-    texto = " | ".join(normalizar(v) for k, v in dados if re.search(
-        "nome|fornec|descr|compl|observ|favorec|histor|cnpj|benefic|energia|light|documento|razao", k))
+    dados = list(campos(obj, ignorar=CHAVES_IGNORAR_IDENTIFICACAO))
+    texto = " | ".join(
+        normalizar(v) for k, v in dados
+        if not RE_CHAVE_ANEXO_META.search(k)
+        and re.search("nome|fornec|descr|compl|observ|favorec|histor|cnpj|benefic|energia|light|documento|razao", k)
+    )
+    if not cadastro:
+        texto_fornecedor = " | ".join(normalizar(v) for k, v in dados if k in CHAVES_FORNECEDOR)
+        if OUTRA_CONCESSIONARIA.search(texto_fornecedor) and not LIGHT.search(texto_fornecedor):
+            return False, False, {}
+        texto_conta = " | ".join(normalizar(v) for k, v in dados if k in CHAVES_CONTA)
+    else:
+        texto_conta = ""
     eh_light = bool(LIGHT.search(texto) or any("light" in k for k, _ in dados))
     energia = bool(re.search(r"\benergia\b|eletricidade", texto))
+    if not cadastro and not eh_light and energia:
+        if (
+            FALSO_ENERGIA.search(texto)
+            and not ENERGIA_FORTE.search(texto)
+            and not ENERGIA_FORTE.search(texto_conta)
+        ):
+            energia = False
     encontrados = {}
     explicitos_uc = {}
     if eh_light:
