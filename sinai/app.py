@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .banco import Banco
 from .faturas import MAX_PDF, arquivar, arquivar_em_dia, arquivar_outra_uc, pdf_local_na_pasta, resetar_pasta_para_mes
+from .infosimples import consultar_light_via_cep, obter_token_infosimples
 from .portal import EmDia, abrir_edge, receber_pdf
 from .superlogica import cadastro_condominio, cliente, coletar, dados_cadastrais, Falha, testar_acesso
 
@@ -55,7 +56,7 @@ class Periodo(BaseModel):
 class Captura(BaseModel):
     id_instalacao: int
     referencia: str
-    entrada: Literal["automatico", "login", "segunda_via"] = "automatico"
+    entrada: Literal["automatico", "login", "segunda_via", "infosimples_cep"] = "automatico"
     headless: bool = False
     janela_meses: bool = False
 
@@ -63,7 +64,7 @@ class Captura(BaseModel):
 class LoteCaptura(BaseModel):
     instalacoes: list[int] = Field(min_length=1, max_length=500)
     referencia: str
-    entrada: Literal["automatico", "login", "segunda_via"] = "automatico"
+    entrada: Literal["automatico", "login", "segunda_via", "infosimples_cep"] = "automatico"
     headless: bool = False
     janela_meses: bool = False
 
@@ -122,7 +123,12 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
 
     @app.exception_handler(RequestValidationError)
     async def invalido(request, erro):
-        return JSONResponse({"erro": "Confira os campos e o formato do CNPJ."}, 422)
+        campos = [
+            ".".join(str(p) for p in e.get("loc", ()) if p != "body")
+            for e in (erro.errors() or [])
+        ]
+        detalhe = f" ({', '.join(dict.fromkeys(c for c in campos if c))})" if campos else ""
+        return JSONResponse({"erro": f"Confira os campos informados{detalhe}."}, 422)
 
     @app.exception_handler(Falha)
     async def falha(request, erro):
@@ -369,20 +375,37 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
                 vencidas_encontradas.extend(vencidas or ())
                 return arquivar(banco, instalacao, ref_alvo or p.referencia, pdf)
 
-            nome = receber_pdf(
-                perfil, p.entrada, cancelar, informar,
-                salvar_pdf_capturado,
-                dados=dados, trocar=trocar, rota=rota, mostrar=mostrar,
-                credenciais=lambda: banco.ler_acesso_light_efetivo(instalacao["id_condominio"]),
-                codigo=instalacao["codigo"], referencia=p.referencia,
-                aceitar_padding=banco.uc_pode_usar_formato_light(iid, instalacao["codigo"]),
-                sessao_compartilhada=sessao, nome_cliente=instalacao["nome"],
-                headless=p.headless, diagnostico=diag, ia_chave=banco.ler_gemini(),
-                janela_meses=p.janela_meses,
-                ao_descartar_outra_uc=lambda pdf: arquivar_outra_uc(banco, instalacao, pdf)[0],
-                meses_ja_vinculados=banco.meses_anexados_superlogica(iid),
-                outras_abertas_out=outras_abertas_encontradas,
-            )
+            if p.entrada == "infosimples_cep":
+                rota("infosimples_cep", False)
+                nome = consultar_light_via_cep(
+                    token=obter_token_infosimples(banco),
+                    instalacao=instalacao["codigo"],
+                    cpf=dados.get("cpf", ""),
+                    cnpj=dados.get("cnpj", ""),
+                    cep=dados.get("cep", ""),
+                    referencia=p.referencia,
+                    janela_meses=p.janela_meses,
+                    cancelar=cancelar,
+                    informar=informar,
+                    salvar_pdf=salvar_pdf_capturado,
+                    ao_descartar_outra_uc=lambda pdf: arquivar_outra_uc(banco, instalacao, pdf)[0],
+                    diagnostico=diag,
+                )
+            else:
+                nome = receber_pdf(
+                    perfil, p.entrada, cancelar, informar,
+                    salvar_pdf_capturado,
+                    dados=dados, trocar=trocar, rota=rota, mostrar=mostrar,
+                    credenciais=lambda: banco.ler_acesso_light_efetivo(instalacao["id_condominio"]),
+                    codigo=instalacao["codigo"], referencia=p.referencia,
+                    aceitar_padding=banco.uc_pode_usar_formato_light(iid, instalacao["codigo"]),
+                    sessao_compartilhada=sessao, nome_cliente=instalacao["nome"],
+                    headless=p.headless, diagnostico=diag, ia_chave=banco.ler_gemini(),
+                    janela_meses=p.janela_meses,
+                    ao_descartar_outra_uc=lambda pdf: arquivar_outra_uc(banco, instalacao, pdf)[0],
+                    meses_ja_vinculados=banco.meses_anexados_superlogica(iid),
+                    outras_abertas_out=outras_abertas_encontradas,
+                )
             aviso_v = ""
             if vencidas_encontradas:
                 lista_v = ", ".join(f"{r[5:7]}/{r[:4]}" for r in dict.fromkeys(vencidas_encontradas))
@@ -543,6 +566,12 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
                     continue
                 pendentes_portal.append(item)
             if not pendentes_portal:
+                return
+            if p.entrada == "infosimples_cep":
+                for indice, item in enumerate(pendentes_portal):
+                    if indice > 0 and not item["cancelar"].is_set():
+                        item["cancelar"].wait(0.4)
+                    executar_item(item, perfil, None, cache_dados)
                 return
             try:
                 perfil.mkdir(parents=True, exist_ok=True)

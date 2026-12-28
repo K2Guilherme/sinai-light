@@ -814,6 +814,8 @@ def selecionar_empresa_inicial(pagina, cnpj, interrompido, nome=""):
         alvo = primeiro_botao
     if alvo is None:
         return False
+    with suppress(Error):
+        alvo.scroll_into_view_if_needed(timeout=2000)
     alvo.click(timeout=5000, no_wait_after=True)
     return True
 
@@ -1181,7 +1183,8 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
         outras_ucs_salvas = []
         verificando_pdf = False
         alvos_ref_atual = janela_referencias(referencia, janela_meses) if referencia else ()
-        empresa_inicial_escolhida = False
+        tentativas_empresa_inicial = 0
+        empresa_inicial_em = 0.0
         captcha_avisado = False
         prazo_download = None
         ref_baixada = referencia
@@ -1288,16 +1291,25 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                     pagina.wait_for_timeout(800)
                     continue
 
-                if destino == "login" and not empresa_inicial_escolhida and not interrompido():
+                if (
+                    destino == "login"
+                    and tentativas_empresa_inicial < 4
+                    and (tentativas_empresa_inicial == 0 or agora - empresa_inicial_em >= 6.0)
+                    and not interrompido()
+                ):
+                    clicou_empresa = False
                     try:
-                        empresa_inicial_escolhida = selecionar_empresa_inicial(
+                        clicou_empresa = selecionar_empresa_inicial(
                             pagina, dados.get("cnpj"), interrompido, nome=nome_cliente
                         )
                     except Error:
                         pass
-                    if empresa_inicial_escolhida:
-                        log("empresa_inicial_selecionada")
-                        prazo_intervencao = max(prazo_intervencao, monotonic() + 180)
+                    if clicou_empresa:
+                        tentativas_empresa_inicial += 1
+                        empresa_inicial_em = monotonic()
+                        log("empresa_inicial_selecionada", tentativa=tentativas_empresa_inicial)
+                        if tentativas_empresa_inicial == 1:
+                            prazo_intervencao = max(prazo_intervencao, monotonic() + 180)
                         informar("Empresa inicial selecionada. Aguardando a Light carregar a área autenticada…")
                         pagina.wait_for_timeout(2000)
                         continue
