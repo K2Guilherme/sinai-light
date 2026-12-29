@@ -814,7 +814,7 @@ def selecionar_empresa_inicial(pagina, cnpj, interrompido, nome=""):
         alvo = primeiro_botao
     if alvo is None:
         return False
-    with suppress(Error):
+    with suppress(Exception):
         alvo.scroll_into_view_if_needed(timeout=2000)
     alvo.click(timeout=5000, no_wait_after=True)
     return True
@@ -1202,18 +1202,20 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                 verificando_pdf = False
                 prazo_download = None
                 try:
-                    uc_pdf, comp_pdf, _venc_pdf = ler_pdf(conteudo)
+                    uc_pdf, comp_pdf, venc_pdf = ler_pdf(conteudo)
                 except Falha:
                     log("pdf_descartado_invalido", destino=destino)
                     informar("PDF baixado não pôde ser validado. Verificando próxima fatura em aberto…")
                     return None
-                if uc_pdf == codigo and (not alvos_ref_atual or comp_pdf in alvos_ref_atual):
+                venc_mes_pdf = venc_pdf.isoformat()[:7] if venc_pdf else ""
+                no_periodo = not alvos_ref_atual or comp_pdf in alvos_ref_atual or venc_mes_pdf in alvos_ref_atual
+                if uc_pdf == codigo and no_periodo:
                     log("pdf_conferido_ok", destino=destino, uc_pdf=uc_pdf, comp_pdf=comp_pdf)
                     if outras_abertas_out is not None and outras_abertas_aviso:
                         outras_abertas_out.extend(outras_abertas_aviso)
                     return receber(conteudo, comp_pdf, vencidas_aviso)
                 salvo_outro = None
-                if ao_descartar_outra_uc and (not alvos_ref_atual or comp_pdf in alvos_ref_atual):
+                if ao_descartar_outra_uc and no_periodo:
                     with suppress(Falha, OSError):
                         salvo_outro = ao_descartar_outra_uc(conteudo)
                 if salvo_outro:
@@ -1438,23 +1440,16 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                     alvos_ref = janela_referencias(referencia, janela_meses)
                     alvos_ref_atual = alvos_ref
                     vinculados = set(meses_ja_vinculados or ())
-                    # Prioriza sempre baixar e validar o PDF quando há fatura(s) em aberto na referência
-                    # alvo — evita pesquisar a UC no campo da Light (que gera falso positivo "Em dia").
-                    # Quando janela_meses=True, uma referência vizinha (ex.: Ref 12/2026 ao buscar 01/2027)
-                    # só é aceita se o vencimento dela cair no mês solicitado (ex.: Venc 05/01/2027) e ainda
-                    # não estiver vinculada/anexada no Superlógica.
+                    # Prioriza sempre baixar e validar o PDF quando há fatura(s) em aberto na janela
+                    # alvo (mês pedido ±1 quando janela_meses=True, ex.: 12/2026, 01/2027 e 02/2027),
+                    # aceitando tanto pela referência quanto pelo mês de vencimento (igual Águas do Rio).
                     def _cartao_elegivel(idx, ref):
-                        if ref not in alvos_ref or idx in indices_testados:
+                        if idx in indices_testados:
                             return False
-                        if ref == referencia:
+                        if ref in alvos_ref:
                             return True
                         venc_mes = resultado.vencimentos[idx] if idx < len(resultado.vencimentos) else ""
-                        if venc_mes and venc_mes != referencia:
-                            return False
-                        mes_chave = venc_mes or ref
-                        if mes_chave in vinculados or (not venc_mes and ref in vinculados):
-                            return False
-                        return True
+                        return bool(venc_mes and venc_mes in alvos_ref)
 
                     candidatos_idx = sorted(
                         [
@@ -1462,7 +1457,7 @@ def receber_pdf(perfil: Path, entrada, cancelar, informar, receber, dados=None,
                             for idx, ref in enumerate(resultado.referencias)
                             if _cartao_elegivel(idx, ref)
                         ],
-                        key=lambda par: alvos_ref.index(par[1]),
+                        key=lambda par: alvos_ref.index(par[1]) if par[1] in alvos_ref else len(alvos_ref),
                     )
                     ref_escolhida = candidatos_idx[0][1] if candidatos_idx else None
                     tem_fatura_para_conferir = (not resultado.em_dia) and bool(candidatos_idx)

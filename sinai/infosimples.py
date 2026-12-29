@@ -13,7 +13,7 @@ import httpx
 
 from . import cofre
 from .faturas import MAX_PDF, ler_pdf
-from .portal import EmDia
+from .portal import EmDia, janela_referencias
 from .superlogica import Falha
 
 URL_LIGHT_DOWNLOAD_CEP = "https://api.infosimples.com/api/v2/consultas/contas/light/download-cep"
@@ -33,14 +33,15 @@ def _ler_token_hub_ou_funesbom() -> str:
     """Reutiliza automaticamente o token Infosimples salvo no Sinai Hub ou no FUNESBOM."""
     base = RAIZ_LIGHT.parent
     # 1) Cofre DPAPI do Sinai Hub (dados/iptu_token.bin)
-    arq_hub = base / "sinai-hub" / "dados" / "iptu_token.bin"
-    if arq_hub.is_file():
-        try:
-            tok = cofre.revelar(arq_hub.read_bytes()).strip()
-            if tok:
-                return tok
-        except Exception:
-            pass
+    for nome_hub in ("Sinai Hub", "sinai-hub"):
+        arq_hub = base / nome_hub / "dados" / "iptu_token.bin"
+        if arq_hub.is_file():
+            try:
+                tok = cofre.revelar(arq_hub.read_bytes()).strip()
+                if tok:
+                    return tok
+            except Exception:
+                continue
     # 2) Banco SQLite do FUNESBOM (dados/sinai_funesbom.sqlite3)
     for nome_pasta in ("sinai-funesbom", "Projeto FUNESBOM"):
         db_sb = base / nome_pasta / "dados" / "sinai_funesbom.sqlite3"
@@ -251,15 +252,15 @@ def consultar_light_via_cep(
                 pass
         raise Falha(f"O PDF retornado pela Infosimples pertence à UC {uc_pdf}, diferente da UC {uc}.")
 
-    ref_alvo = referencia
-    if comp_pdf != referencia:
-        if janela_meses and venc_pdf.isoformat()[:7] == referencia:
-            ref_alvo = comp_pdf
-        else:
-            raise Falha(
-                f"A fatura mais recente retornada é de {comp_pdf[5:7]}/{comp_pdf[:4]} "
-                f"(venc. {venc_pdf:%d/%m/%Y}), diferente da referência {referencia[5:7]}/{referencia[:4]}."
-            )
+    alvos_ref = janela_referencias(referencia, janela_meses)
+    venc_mes_pdf = venc_pdf.isoformat()[:7]
+    if comp_pdf in alvos_ref or venc_mes_pdf in alvos_ref:
+        ref_alvo = comp_pdf
+    else:
+        raise Falha(
+            f"A fatura mais recente retornada é de {comp_pdf[5:7]}/{comp_pdf[:4]} "
+            f"(venc. {venc_pdf:%d/%m/%Y}), fora da janela de {referencia[5:7]}/{referencia[:4]}."
+        )
 
     if diagnostico:
         diagnostico("infosimples_pdf_validado", uc=uc_pdf, comp=comp_pdf, venc=venc_pdf.isoformat())
