@@ -373,7 +373,21 @@ def criar(caminho=RAIZ / "dados" / "sinai_light.sqlite3", transporte=None):
 
             def salvar_pdf_capturado(pdf, ref_alvo=None, vencidas=()):
                 vencidas_encontradas.extend(vencidas or ())
-                return arquivar(banco, instalacao, ref_alvo or p.referencia, pdf)
+                try:
+                    return arquivar(banco, instalacao, ref_alvo or p.referencia, pdf)
+                except Falha as exc:
+                    if "UC do PDF difere" in str(exc):
+                        try:
+                            nome_outro, uc_outro, _comp_outro = arquivar_outra_uc(banco, instalacao, pdf)
+                            raise Falha(
+                                f"A UC do PDF ({uc_outro}) difere da UC selecionada. "
+                                f"PDF salvo mesmo assim na pasta em {nome_outro}."
+                            ) from None
+                        except Falha:
+                            raise
+                        except OSError:
+                            pass
+                    raise
 
             if p.entrada == "infosimples_cep":
                 rota("infosimples_cep", False)
